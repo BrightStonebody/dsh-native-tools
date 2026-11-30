@@ -27,7 +27,113 @@ enum ClipboardSelfTest {
         testMonitorDecoding()
         testPanel(in: directory)
         testPanelInitialSelection(in: directory)
+        testPanelReturnPromotes(in: directory)
         return finish()
+    }
+
+    /// 回车 = 置顶（不粘贴、不关闭面板）；真正粘贴走 ⌘↵。
+    /// 2026-12-01 用户要求：选中条目按回车时不要直接粘到输入框，只把条目置顶。
+    private static func testPanelReturnPromotes(in directory: URL) {
+        let store = ClipboardStore(directory: directory.appendingPathComponent("panel-return-store"))
+        store.setLimits(maxItems: 200, retentionDays: 0)
+        let base = Date()
+        for i in 0..<6 {
+            store.addText("置顶测试 \(i)", source: ClipboardSource(name: "Notes"), at: base.addingTimeInterval(Double(i)))
+        }
+        let panel = ClipboardPanelController(store: store)
+        var chooseCalls = 0
+        var choosePaste: [Bool] = []
+        panel.onChoose = { _, paste in chooseCalls += 1; choosePaste.append(paste) }
+
+        panel.show(previousApp: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+
+        // 选中第 5 条（最旧那条），它当前不在顶部。
+        guard store.items.count == 6, let target = store.items.last else {
+            record("panel-return-promotes", false, "store has \(store.items.count) item(s)")
+            return
+        }
+        _ = panel.select(id: target.id)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        let before = panel.debugState()
+        record(
+            "panel-return-setup",
+            (before["selectedID"] as? String) == target.id && (before["firstID"] as? String) != target.id,
+            "selected \(before["selectedID"] ?? "nil") first \(before["firstID"] ?? "nil")"
+        )
+
+        _ = panel.pressReturn()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        let after = panel.debugState()
+
+        record(
+            "panel-return-promotes",
+            (after["firstID"] as? String) == target.id && store.items.first?.id == target.id,
+            "first \(after["firstID"] ?? "nil") expected \(target.id)"
+        )
+        record(
+            "panel-return-selects-top",
+            (after["selectedRow"] as? Int) == 0 && (after["scrollY"] as? Double) == 0,
+            "row \(after["selectedRow"] ?? "nil") scrollY \(after["scrollY"] ?? "nil")"
+        )
+        record(
+            "panel-return-keeps-open",
+            panel.isVisible,
+            panel.isVisible ? "panel still visible" : "panel closed"
+        )
+        record(
+            "panel-return-no-paste",
+            chooseCalls == 0,
+            "onChoose called \(chooseCalls) time(s)"
+        )
+
+        // 键位接线本身：合成的 Return 事件必须被分发到「置顶」而不是「粘贴」。
+        guard let target2 = store.items.last else {
+            record("panel-return-keypath", false, "store empty")
+            return
+        }
+        _ = panel.select(id: target2.id)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        let returnEvent = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: panel.debugWindowNumber,
+            context: nil,
+            characters: "\r",
+            charactersIgnoringModifiers: "\r",
+            isARepeat: false,
+            keyCode: 36
+        )
+        let consumed = returnEvent.map { panel.debugKeyDown($0) == nil } ?? false
+        let afterKey = panel.debugState()
+        record(
+            "panel-return-keypath",
+            consumed && (afterKey["firstID"] as? String) == target2.id && chooseCalls == 0,
+            "consumed \(consumed) first \(afterKey["firstID"] ?? "nil") choose \(chooseCalls)"
+        )
+
+        // ⌘↵ 仍然要「复制并粘贴」，否则这条老路就断了。
+        let pasteEvent = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: panel.debugWindowNumber,
+            context: nil,
+            characters: "\r",
+            charactersIgnoringModifiers: "\r",
+            isARepeat: false,
+            keyCode: 36
+        )
+        let pasteConsumed = pasteEvent.map { panel.debugKeyDown($0) == nil } ?? false
+        record(
+            "panel-command-return-pastes",
+            pasteConsumed && chooseCalls == 1 && choosePaste == [true],
+            "consumed \(pasteConsumed) choose \(chooseCalls) paste \(choosePaste)"
+        )
+        panel.hide()
     }
 
     /// 面板打开时应该停在顶部、选中第一条 —— 条数多的时候尤其明显。

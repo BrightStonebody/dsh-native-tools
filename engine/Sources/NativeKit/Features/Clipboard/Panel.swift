@@ -302,6 +302,9 @@ final class ClipboardPanelController: NSObject, NSTableViewDataSource, NSTableVi
                 }
                 deleteSelected()
                 return nil
+            case 36, 76: // ⌘↵ / ⌘Enter：复制并粘贴到原来的输入框
+                choose(paste: true)
+                return nil
             case 3: // F
                 panel.makeFirstResponder(root.searchField)
                 return nil
@@ -319,7 +322,8 @@ final class ClipboardPanelController: NSObject, NSTableViewDataSource, NSTableVi
             return nil
         case 36, 76: // Return / keypad Enter
             if plain {
-                choose(paste: true)
+                // 回车只把条目置顶（不粘贴、不关闭面板）；要粘贴用 ⌘↵。
+                pressReturn()
                 return nil
             }
         case 53: // Escape
@@ -334,6 +338,32 @@ final class ClipboardPanelController: NSObject, NSTableViewDataSource, NSTableVi
             break
         }
         return event
+    }
+
+    /// 回车：把选中的条目置顶，不粘贴、不关闭面板。
+    ///
+    /// 用户按回车通常是想「这条以后好找」，而不是立刻把它塞进某个输入框；
+    /// 真正要粘贴时用 ⌘↵（或双击），那条路仍然走 `choose(paste: true)`。
+    @discardableResult
+    func pressReturn() -> Bool {
+        guard let item = selectedItem else {
+            NSSound.beep()
+            return false
+        }
+        store.touch(item.id)
+        reload(selecting: item.id)
+        Log.info("promoted \(item.id) to top")
+        return true
+    }
+
+    /// 自测用：把合成出来的键盘事件喂给真正的分发逻辑，验证键位接线（而不只是验证 `pressReturn()`）。
+    func debugKeyDown(_ event: NSEvent) -> NSEvent? {
+        handleKeyDown(event)
+    }
+
+    /// 自测用：面板窗口号，构造合成事件时要用。
+    var debugWindowNumber: Int {
+        panel.windowNumber
     }
 
     /// 自测用：当前选中行与滚动位置，用来验证「打开时应该停在顶部并选中第一条」。
@@ -466,7 +496,7 @@ private final class ClipboardRootView: NSView {
     let listScroll = NSScrollView()
     let tableView = NSTableView()
     let emptyLabel = NSTextField(wrappingLabelWithString: "")
-    let footerLabel = NSTextField(labelWithString: "↑↓ 选择    ⏎ 粘贴    ⌘C 复制    ⌘⌫ 删除    ⎋ 关闭")
+    let footerLabel = NSTextField(labelWithString: "↑↓ 选择    ⏎ 置顶    ⌘↵ 粘贴    ⌘C 复制    ⌘⌫ 删除    ⎋ 关闭")
     let hotkeyLabel = NSTextField(labelWithString: "")
     let detailView = ClipboardDetailView()
 
