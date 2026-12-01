@@ -15,7 +15,8 @@ final class ClipboardPanelController: NSObject, NSTableViewDataSource, NSTableVi
     private(set) var previousApp: NSRunningApplication?
     private(set) var hotkeyLabel = "⇧⌘V"
 
-    var onChoose: ((ClipboardItem, Bool) -> Void)?
+    /// 返回值表示「这次复制/粘贴是否真的发生了」：false 时面板保持打开、也不动列表顺序。
+    var onChoose: ((ClipboardItem, Bool) -> Bool)?
 
     private let panel: ClipboardPanelWindow
     private let root = ClipboardRootView()
@@ -279,6 +280,14 @@ final class ClipboardPanelController: NSObject, NSTableViewDataSource, NSTableVi
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let command = flags.contains(.command)
         let plain = flags.isEmpty || flags == .function
+        // 只记「回车/小键盘回车/Esc」这几种，免得在搜索框里打字把环形记录冲掉。
+        if event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 53 {
+            ClipboardTrace.add("key", [
+                "code": Int(event.keyCode),
+                "flags": Int(flags.rawValue),
+                "responder": String(describing: type(of: panel.firstResponder as Any)),
+            ])
+        }
 
         if command {
             switch event.keyCode {
@@ -322,7 +331,7 @@ final class ClipboardPanelController: NSObject, NSTableViewDataSource, NSTableVi
             return nil
         case 36, 76: // Return / keypad Enter
             if plain {
-                // 回车只把条目置顶（不粘贴、不关闭面板）；要粘贴用 ⌘↵。
+                // 回车 = 把条目放进系统剪贴板并关掉面板，绝不自动粘贴；要粘贴用 ⌘↵。
                 pressReturn()
                 return nil
             }
@@ -340,19 +349,33 @@ final class ClipboardPanelController: NSObject, NSTableViewDataSource, NSTableVi
         return event
     }
 
-    /// 回车：把选中的条目置顶，不粘贴、不关闭面板。
+    /// 回车：把选中的条目放进系统剪贴板，然后把面板收起来。
     ///
-    /// 用户按回车通常是想「这条以后好找」，而不是立刻把它塞进某个输入框；
-    /// 真正要粘贴时用 ⌘↵（或双击），那条路仍然走 `choose(paste: true)`。
+    /// 用户按回车的意思通常是「这条我要用」，但不希望程序替他把内容塞进某个输入框
+    /// （粘到哪儿、什么时候粘，由他自己决定）。所以这里只做复制：
+    /// 写剪贴板（含富文本/图片的原格式）、关闭面板并还原原来的前台 App。**不动历史顺序。**
+    /// 真正「复制 + 自动粘贴」走 ⌘↵（`choose(paste: true)`）或双击。
     @discardableResult
     func pressReturn() -> Bool {
         guard let item = selectedItem else {
             NSSound.beep()
             return false
         }
-        store.touch(item.id)
-        reload(selecting: item.id)
-        Log.info("promoted \(item.id) to top")
+        // 先写剪贴板：widget 侧的失败（图片文件丢了、粘贴板写不进去）不能假装成功，
+        // 否则用户看到的是「条目跳到最上面、内容却没进剪贴板」，非常难排查。
+        guard onChoose?(item, false) ?? false else {
+            NSSound.beep()
+            ClipboardTrace.add("return", ["id": String(item.id.prefix(8)), "copied": false])
+            Log.error("copy failed for \(item.id); panel stays open")
+            return false
+        }
+        ClipboardTrace.add("return", ["id": String(item.id.prefix(8)), "copied": true])
+        // 用过的这条提到最前，下一次打开面板就在第一条（2026-12-02 要求）。
+        // 之前「一会复制一会置顶」是两只进程抢热键造成的，不是这个动作本身的问题。
+        store.touch(item.id, reason: "pressReturn")
+        reload(selecting: item.id)   // 让面板里的顺序立刻跟上（下次打开时也已经是第一条）
+        hide()
+        Log.info("copied \(item.id) to pasteboard (no auto-paste)")
         return true
     }
 
@@ -400,7 +423,10 @@ final class ClipboardPanelController: NSObject, NSTableViewDataSource, NSTableVi
             NSSound.beep()
             return
         }
-        onChoose?(item, paste)
+        guard onChoose?(item, paste) ?? false else {
+            Log.error("choose(\(paste)) failed for \(item.id); panel stays open")
+            return
+        }
     }
 
     private func deleteSelected() {
@@ -496,7 +522,7 @@ private final class ClipboardRootView: NSView {
     let listScroll = NSScrollView()
     let tableView = NSTableView()
     let emptyLabel = NSTextField(wrappingLabelWithString: "")
-    let footerLabel = NSTextField(labelWithString: "↑↓ 选择    ⏎ 置顶    ⌘↵ 粘贴    ⌘C 复制    ⌘⌫ 删除    ⎋ 关闭")
+    let footerLabel = NSTextField(labelWithString: "↑↓ 选择    ⏎ 复制    ⌘↵ 粘贴    ⌘C 复制    ⌘⌫ 删除    ⎋ 关闭")
     let hotkeyLabel = NSTextField(labelWithString: "")
     let detailView = ClipboardDetailView()
 

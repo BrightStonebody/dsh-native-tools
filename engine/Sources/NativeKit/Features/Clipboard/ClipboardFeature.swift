@@ -20,6 +20,8 @@ final class ClipboardFeature: NSObject, NativeFeature {
     private let panel: ClipboardPanelController
     private var hotKeyLabel = ""
     private var hotKeyError: String?
+    /// 最近一次复制/粘贴失败的原因；`status` 会把它报出来，省得用户只看到「没反应」。
+    private var lastCopyFailure: String?
     /// The combination currently registered with Carbon; kept so a failed change
     /// can restore it instead of leaving the panel with no way to open.
     private var activeSpec: KeySpec?
@@ -47,7 +49,8 @@ final class ClipboardFeature: NSObject, NativeFeature {
         store.setLimits(maxItems: settings.maxItems, retentionDays: settings.retentionDays)
         store.prune()
         panel.onChoose = { [weak self] item, paste in
-            self?.deliver(item, paste: paste, previousApp: self?.panel.previousApp)
+            guard let self else { return false }
+            return self.deliver(item, paste: paste, previousApp: self.panel.previousApp)
         }
         monitor.onCapture = { [weak self] captured in
             self?.capture(captured)
@@ -93,6 +96,8 @@ final class ClipboardFeature: NSObject, NativeFeature {
             "visible": panel.isVisible,
             "accessibility": PasteService.isAccessibilityTrusted,
             "dataDirectory": ClipboardSettings.supportDirectory.path,
+            "lastCopyFailure": lastCopyFailure ?? "",
+            "trace": ClipboardTrace.snapshot,
         ]
     }
 
@@ -227,6 +232,7 @@ final class ClipboardFeature: NSObject, NativeFeature {
     }
 
     private func togglePanel() {
+        ClipboardTrace.add("toggle", ["visible": panel.isVisible])
         if panel.isVisible {
             panel.dismiss(restorePrevious: true)
             return
@@ -242,26 +248,33 @@ final class ClipboardFeature: NSObject, NativeFeature {
 
     /// Writes the entry, promotes it, closes the panel, and optionally synthesizes
     /// ⌘V in the app the user came from.
-    private func deliver(_ item: ClipboardItem, paste: Bool, previousApp: NSRunningApplication?) {
+    @discardableResult
+    private func deliver(_ item: ClipboardItem, paste: Bool, previousApp: NSRunningApplication?) -> Bool {
         guard PasteService.writeToPasteboard(item, store: store) else {
-            HUD.show("无法复制到剪贴板", symbol: "xmark.circle.fill", success: false)
-            return
+            HUD.show("无法复制到剪贴板", symbol: "xmark.circle.fill", success: false, duration: 2)
+            Log.error("writeToPasteboard failed for \(item.kind.rawValue) item \(item.id)")
+            lastCopyFailure = "writeToPasteboard failed for \(item.kind.rawValue) \(item.id)"
+            ClipboardTrace.add("deliver", ["id": String(item.id.prefix(8)), "paste": paste, "ok": false])
+            return false
         }
         monitor.ignoreCurrentChange()
-        store.touch(item.id)
+        // 复制/粘贴都把它提到最前：用户刚用过这条，下一次打开面板就该在第一条
+        // （2026-12-02 要求；先前那次「取设置顶」是因为有两只进程抢热键，不是这条逻辑的问题）。
+        store.touch(item.id, reason: "deliver")
         panel.hide()
 
         if paste && !PasteService.isAccessibilityTrusted {
             PasteService.activate(previousApp)
             PasteService.promptForAccessibility()
             HUD.show(
-                "已复制。允许辅助功能后，回车可直接粘贴",
+                "已复制。允许辅助功能后，⌘↵ 可直接粘贴",
                 symbol: "lock.shield.fill",
                 success: false,
                 duration: 3.2
             )
             Log.info("paste needs Accessibility permission; item copied only")
-            return
+            lastCopyFailure = nil
+            return true
         }
 
         PasteService.activate(previousApp)
@@ -270,8 +283,12 @@ final class ClipboardFeature: NSObject, NativeFeature {
             PasteService.pasteCommandV()
             Log.info("pasted \(item.kind.rawValue) item \(item.id)")
         } else {
-            HUD.show("已复制", symbol: "doc.on.doc.fill", success: true)
+            // 复制路径同样不弹 HUD：面板一收起就能接着操作，气泡只会挡视线。
+            Log.info("copied \(item.kind.rawValue) item \(item.id) to pasteboard")
         }
+        lastCopyFailure = nil
+        ClipboardTrace.add("deliver", ["id": String(item.id.prefix(8)), "paste": paste, "ok": true])
+        return true
     }
 
     // MARK: - Control commands

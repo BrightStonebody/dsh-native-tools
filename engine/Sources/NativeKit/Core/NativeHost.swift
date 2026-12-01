@@ -1,3 +1,4 @@
+import CryptoKit
 import AppKit
 import Foundation
 
@@ -178,6 +179,22 @@ final class NativeHost: NSObject, NSApplicationDelegate {
     }
 
     /// Feature types this build knows about, in start order.
+    /// 当前可执行文件的 md5 前 12 位。面板/状态栏的文案新旧靠它一眼分辨：
+    /// 「我明明装了新版，界面还是老样子」时先看 status.build 与磁盘上的 md5 是否一致。
+    static func binaryDigest() -> String {
+        if let cached = cachedBinaryDigest { return cached }
+        var digest = "unknown"
+        if let url = Bundle.main.executableURL,
+           let data = try? Data(contentsOf: url) {
+            let sum = Insecure.MD5.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            digest = String(sum.prefix(12))
+        }
+        cachedBinaryDigest = digest
+        return digest
+    }
+
+    private static var cachedBinaryDigest: String?
+
     static let availableFeatures: [any NativeFeature.Type] = [
         ScreenshotFeature.self,
         ClipboardFeature.self,
@@ -414,6 +431,7 @@ final class NativeHost: NSObject, NSApplicationDelegate {
             payload["generation"] = substring(runtime.generation)
             payload["features"] = runtimes.map { type(of: $0.feature).slug }
             payload["generationOwn"] = substring(supervisorToken)
+            payload["build"] = NativeHost.binaryDigest()
             return payload
 
         case "quit":

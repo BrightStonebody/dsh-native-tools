@@ -172,6 +172,7 @@ final class ClipboardStore {
         let digest = "t:" + Self.sha256Hex(Data(text.utf8))
         let timestamp = date.timeIntervalSince1970
         if let existingIndex = items.firstIndex(where: { $0.digest == digest }) {
+            ClipboardTrace.add("capture-dedupe", ["id": String(items[existingIndex].id.prefix(8))])
             items[existingIndex].copiedAt = timestamp
             items[existingIndex].sourceName = source.name
             items[existingIndex].sourceBundleID = source.bundleID
@@ -216,6 +217,7 @@ final class ClipboardStore {
         let digest = "i:" + Self.sha256Hex(pngData)
         let timestamp = date.timeIntervalSince1970
         if let existingIndex = items.firstIndex(where: { $0.digest == digest }) {
+            ClipboardTrace.add("capture-dedupe", ["id": String(items[existingIndex].id.prefix(8))])
             items[existingIndex].copiedAt = timestamp
             items[existingIndex].sourceName = source.name
             items[existingIndex].sourceBundleID = source.bundleID
@@ -268,8 +270,9 @@ final class ClipboardStore {
 
     /// Selecting an item promotes it to the top of the history (requirement 4).
     @discardableResult
-    func touch(_ id: String, at date: Date = Date()) -> ClipboardItem? {
+    func touch(_ id: String, at date: Date = Date(), reason: String = "") -> ClipboardItem? {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return nil }
+        ClipboardTrace.add("touch", ["id": String(id.prefix(8)), "reason": reason])
         items[index].copiedAt = date.timeIntervalSince1970
         let item = items[index]
         moveToTop(index)

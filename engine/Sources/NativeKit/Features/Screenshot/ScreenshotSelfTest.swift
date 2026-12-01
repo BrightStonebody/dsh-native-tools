@@ -208,7 +208,18 @@ enum ScreenshotSelfTest {
         let pasteboard = NSPasteboard.general
         let pngOnBoard = pasteboard.data(forType: .png) != nil
         let tiffOnBoard = pasteboard.data(forType: .tiff) != nil
-        record("pasteboard-png", copied && pngOnBoard, "png \(pngOnBoard) tiff \(tiffOnBoard)")
+        let textAlong = pasteboard.string(forType: .string)
+        record(
+            "pasteboard-png",
+            copied && pngOnBoard && tiffOnBoard,
+            "png \(pngOnBoard) tiff \(tiffOnBoard)"
+        )
+        // 复制只放图片：剪贴板里不该同时出现 OCR 出来的文字（2026-12-02 要求）。
+        record(
+            "pasteboard-image-only",
+            copied && pngOnBoard && textAlong == nil,
+            "png \(pngOnBoard) string \(textAlong?.count.description ?? "nil") chars"
+        )
 
         // MARK: text recognition
 
@@ -235,15 +246,18 @@ enum ScreenshotSelfTest {
                 "warm call \(warmMilliseconds)ms"
             )
             if let text = second?.text, !text.isEmpty {
-                let appended = ImageOutput.appendTextToPasteboard(text)
-                let onBoard = NSPasteboard.general.string(forType: .string)
+                // 识别完的「复制文字」是独立的一次写入：剪贴板里只有字符串，图片被清掉。
+                let copiedText = ImageOutput.copyTextToPasteboard(text)
+                let board = NSPasteboard.general
+                let onBoard = board.string(forType: .string)
+                let pngLeft = board.data(forType: .png) != nil
                 record(
-                    "pasteboard-text",
-                    appended && onBoard == text && NSPasteboard.general.data(forType: .png) != nil,
-                    "text \(onBoard?.count ?? 0) chars, png kept \(NSPasteboard.general.data(forType: .png) != nil)"
+                    "pasteboard-text-only",
+                    copiedText && onBoard == text && !pngLeft,
+                    "text \(onBoard?.count ?? 0) chars, png left \(pngLeft)"
                 )
             } else {
-                record("pasteboard-text", false, "no text to append")
+                record("pasteboard-text-only", false, "no text to copy")
             }
         } else {
             record("ocr-synthetic", false, "synthetic frame unavailable")

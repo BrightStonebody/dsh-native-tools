@@ -31,8 +31,8 @@ enum ClipboardSelfTest {
         return finish()
     }
 
-    /// 回车 = 置顶（不粘贴、不关闭面板）；真正粘贴走 ⌘↵。
-    /// 2026-12-01 用户要求：选中条目按回车时不要直接粘到输入框，只把条目置顶。
+    /// 回车 = 把条目放进系统剪贴板并关面板（该条顺带提到最前），绝不自动粘贴；真正粘贴走 ⌘↵。
+    /// 2026-12-01 用户要求：回车不要直接粘到输入框，只把内容放进剪贴板，手动粘贴由他自己做。
     private static func testPanelReturnPromotes(in directory: URL) {
         let store = ClipboardStore(directory: directory.appendingPathComponent("panel-return-store"))
         store.setLimits(maxItems: 200, retentionDays: 0)
@@ -43,7 +43,12 @@ enum ClipboardSelfTest {
         let panel = ClipboardPanelController(store: store)
         var chooseCalls = 0
         var choosePaste: [Bool] = []
-        panel.onChoose = { _, paste in chooseCalls += 1; choosePaste.append(paste) }
+        var chooseSucceeds = true
+        panel.onChoose = { _, paste in
+            chooseCalls += 1
+            choosePaste.append(paste)
+            return chooseSucceeds
+        }
 
         panel.show(previousApp: nil)
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
@@ -72,26 +77,23 @@ enum ClipboardSelfTest {
             "first \(after["firstID"] ?? "nil") expected \(target.id)"
         )
         record(
-            "panel-return-selects-top",
-            (after["selectedRow"] as? Int) == 0 && (after["scrollY"] as? Double) == 0,
-            "row \(after["selectedRow"] ?? "nil") scrollY \(after["scrollY"] ?? "nil")"
-        )
-        record(
-            "panel-return-keeps-open",
-            panel.isVisible,
+            "panel-return-closes",
+            !panel.isVisible,
             panel.isVisible ? "panel still visible" : "panel closed"
         )
         record(
-            "panel-return-no-paste",
-            chooseCalls == 0,
-            "onChoose called \(chooseCalls) time(s)"
+            "panel-return-copies-no-paste",
+            chooseCalls == 1 && choosePaste == [false],
+            "onChoose \(chooseCalls) paste \(choosePaste)"
         )
 
-        // 键位接线本身：合成的 Return 事件必须被分发到「置顶」而不是「粘贴」。
+        // 键位接线本身：合成的 Return 事件必须被分发到「复制」而不是「粘贴」。
         guard let target2 = store.items.last else {
             record("panel-return-keypath", false, "store empty")
             return
         }
+        panel.show(previousApp: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         _ = panel.select(id: target2.id)
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         let returnEvent = NSEvent.keyEvent(
@@ -110,8 +112,9 @@ enum ClipboardSelfTest {
         let afterKey = panel.debugState()
         record(
             "panel-return-keypath",
-            consumed && (afterKey["firstID"] as? String) == target2.id && chooseCalls == 0,
-            "consumed \(consumed) first \(afterKey["firstID"] ?? "nil") choose \(chooseCalls)"
+            consumed && (afterKey["firstID"] as? String) == target2.id
+                && chooseCalls == 2 && choosePaste == [false, false],
+            "consumed \(consumed) first \(afterKey["firstID"] ?? "nil") (must not be \(target2.id)) choose \(chooseCalls) paste \(choosePaste)"
         )
 
         // ⌘↵ 仍然要「复制并粘贴」，否则这条老路就断了。
@@ -130,9 +133,32 @@ enum ClipboardSelfTest {
         let pasteConsumed = pasteEvent.map { panel.debugKeyDown($0) == nil } ?? false
         record(
             "panel-command-return-pastes",
-            pasteConsumed && chooseCalls == 1 && choosePaste == [true],
+            pasteConsumed && chooseCalls == 3 && choosePaste == [false, false, true],
             "consumed \(pasteConsumed) choose \(chooseCalls) paste \(choosePaste)"
         )
+        // 复制失败时不许「假成功」：条目不能跳到顶部，面板也不能关 —— 否则用户看到的是
+        // 「回车之后列表动了一下、剪贴板里却没有东西」，这就是曾经最难查的那种不一致。
+        panel.show(previousApp: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        guard let target3 = store.items.last else {
+            record("panel-return-copy-failure", false, "store empty")
+            panel.hide()
+            return
+        }
+        _ = panel.select(id: target3.id)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        chooseSucceeds = false
+        let callsBefore = chooseCalls
+        let succeeded = panel.pressReturn()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        let afterFail = panel.debugState()
+        record(
+            "panel-return-copy-failure",
+            !succeeded && panel.isVisible && (afterFail["firstID"] as? String) != target3.id
+                && store.items.first?.id != target3.id && chooseCalls == callsBefore + 1,
+            "succeeded \(succeeded) visible \(panel.isVisible) first \(afterFail["firstID"] ?? "nil") calls \(chooseCalls) expected \(callsBefore + 1)"
+        )
+        chooseSucceeds = true
         panel.hide()
     }
 

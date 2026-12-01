@@ -101,20 +101,6 @@ enum ImageOutput {
         return wrote
     }
 
-    /// Adds the recognised text next to the picture that is already on the
-    /// pasteboard, so a chat box can take the words while an editor takes the
-    /// image. Never clears what is there.
-    @discardableResult
-    static func appendTextToPasteboard(_ text: String) -> Bool {
-        guard !text.isEmpty else { return false }
-        let pasteboard = NSPasteboard.general
-        if pasteboard.types?.contains(.string) == true,
-           pasteboard.string(forType: .string) == text {
-            return true
-        }
-        return pasteboard.setString(text, forType: .string)
-    }
-
     /// Replaces the pasteboard with plain text only.
     @discardableResult
     static func copyTextToPasteboard(_ text: String) -> Bool {

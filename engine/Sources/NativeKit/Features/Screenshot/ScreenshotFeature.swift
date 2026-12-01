@@ -231,22 +231,10 @@ final class ScreenshotFeature: NSObject, NativeFeature, OverlayControllerDelegat
             HUD.show("复制到剪贴板失败", symbol: "exclamationmark.triangle.fill", success: false)
             return
         }
-        Log.info("copied \(image.width)x\(image.height) to pasteboard")
+        Log.info("copied \(image.width)x\(image.height) to pasteboard (image only)")
         printJSON(["event": "copied", "feature": ScreenshotFeature.slug, "width": image.width, "height": image.height])
-        // 同一批像素的第二份表示：偏好文本的应用拿字，图像应用仍拿图。
-        let languages = TextRecognition.languages(for: settings.ocrLanguages)
-        let keepLineBreaks = settings.ocrKeepLineBreaks
-        TextRecognition.recognize(image: image, keepLineBreaks: keepLineBreaks, languages: languages) { text in
-            guard let text, !text.isEmpty else { return }
-            guard ImageOutput.appendTextToPasteboard(text.text) else { return }
-            Log.info("pasteboard text: \(text.characterCount) chars in \(text.milliseconds) ms")
-            printJSON([
-                "event": "text",
-                "feature": ScreenshotFeature.slug,
-                "characters": text.characterCount,
-                "milliseconds": text.milliseconds,
-            ])
-        }
+        // 这里只放图片：OCR 不在这里跑。要文字就点工具条的「识别文字」（⌘T），
+        // 识别完由那张卡片自己复制，两条路互不污染剪贴板（2026-12-02 要求）。
     }
 
     /// ⌥⏎ or the card's copy button: text only.
